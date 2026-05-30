@@ -1,0 +1,33 @@
+# 阶段五：Redis（Celery Broker / Result Backend）
+# 用法：docker compose up -d
+# MySQL 仍可使用本机已有实例，在 .env 中配置连接即可
+
+services:
+  redis:               # 给这个容器起个名字叫 redis
+    image: redis:7-alpine    # 使用 Redis 7 的轻量版镜像（alpine 版本）
+    container_name: rag-redis         # 容器运行时显示的名称
+    ports:
+      - "6379:6379"               # 将宿主机的 6379 端口映射到容器的 6379 端口
+    volumes:
+      - redis_data:/data             # 将数据持久化保存到名为 redis_data 的卷中（防止容器删除后数据丢失）
+    command: redis-server --appendonly yes           # 启动时开启 AOF 持久化模式
+    restart: unless-stopped        # 除非手动停止，否则重启电脑或容器退出后自动重启
+    healthcheck:                  # 健康检查：每5秒执行 redis-cli ping，确认 Redis 正常
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  redis_data:              # 声明一个命名卷，用于持久化 Redis 数据
+#具体来说，它替你做了这几件事：
+
+#1.下载镜像（如果本地没有）：redis:7-alpine
+
+#2.启动容器：名字叫 rag-redis
+
+#3.配置端口：把容器的 6379 端口映射到本机的 6379 端口 → 你的代码可以用 localhost:6379 连接
+
+#4.开启持久化：--appendonly yes，重启后数据不丢
+
+#5.设置自动重启：除非手动停止，否则开机或崩溃后自动拉起

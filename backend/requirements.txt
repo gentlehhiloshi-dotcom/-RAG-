@@ -1,0 +1,38 @@
+# =============================================================================
+# 企业级 RAG 知识库 — Python 依赖
+# 建议：Python 3.10+，Conda 虚拟环境 fastapi-env
+# 安装：pip install -r requirements.txt
+# =============================================================================
+
+# ---------- Web 框架 ----------
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+python-multipart>=0.0.9
+
+# ---------- 配置 ----------
+python-dotenv>=1.0.0
+
+# ---------- 阶段一：文档解析 ----------
+pypdf>=4.0.0
+python-docx>=1.1.0
+python-pptx>=1.0.0
+pymupdf>=1.24.0
+Pillow>=10.0.0
+pytesseract>=0.3.10
+
+# ---------- 阶段二：切分、Embedding、Chroma ----------
+# chromadb 自带 CLI：chroma run（HttpClient 模式需单独启动 Chroma Server）
+chromadb>=0.4.24,<0.6.0
+sentence-transformers>=2.6.0
+torch>=2.1.0
+openai>=1.14.0
+
+# ---------- 阶段四：MySQL 与 ORM ----------
+sqlalchemy>=2.0.0
+pymysql>=1.1.0
+alembic>=1.13.0
+cryptography>=42.0.0
+
+# ---------- 阶段五：Redis + Celery 异步入库 ----------
+celery>=5.3.0
+redis>=5.0.0
