@@ -35,42 +35,6 @@ class IndexService:
         return pending, processing
 
     def get_status(self, db: Session) -> dict:
-        pending, processing = self.count_active_tasks(db)
-        vector_count = self._embedding.refresh_collection()
-        health = self._embedding.get_index_health()
-
-        if processing > 0:
-            index_status = "indexing"
-            ready = False
-            message = f"向量索引构建中（{processing} 个任务处理中），请稍后再查询。"
-        elif pending > 0:
-            index_status = "pending"
-            ready = False
-            message = f"有 {pending} 个文档等待索引，请稍后再查询。"
-        elif vector_count == 0:
-            index_status = "empty"
-            ready = False
-            message = "知识库为空，请先上传文档。"
-        elif not health["healthy"]:
-            index_status = "degraded"
-            ready = True
-            message = (
-                f"索引可查询但 HNSW 不完整（metadata={health['metadata_count']}，"
-                f"可检索={health['searchable_count']}），建议 POST /api/admin/repair-chroma。"
-            )
-        else:
-            index_status = "ready"
-            ready = True
-            message = "索引已就绪，可以查询。"
-
-        return {
-            "ready": ready,
-            "index_status": index_status,
-            "pending_tasks": pending,
-            "processing_tasks": processing,
-            "vector_count": vector_count,
-            "searchable_count": health["searchable_count"],
-            "index_healthy": health["healthy"],
         try:
             pending, processing = self.count_active_tasks(db)
             vector_count = self._embedding.refresh_collection()

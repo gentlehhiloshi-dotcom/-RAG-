@@ -11,7 +11,7 @@ import re
 from typing import Literal
 
 import app.config.settings as settings
-from app.services.embedding_service import EmbeddingService
+from app.services.embedding_service import EmbeddingService, _chroma_field
 from app.services.retrieval_types import RetrievedChunk
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,6 @@ _EXISTENCE_RE = re.compile(
 )
 _EXISTENCE_PREFIXES = (
     "资料库中是否有",
-from app.services.embedding_service import EmbeddingService, _chroma_field
     "是否存在",
     "在不在",
     "有无",
@@ -66,7 +65,28 @@ _QUESTION_SUFFIXES = (
     "一份",
     "文件",
     "资料库",
-}
+)
+_TERM_STOP = frozenset(
+    {
+        "什么",
+        "怎么",
+        "如何",
+        "是否",
+        "有没有",
+        "资料",
+        "文件",
+        "内容",
+        "问题",
+        "回答",
+        "总结",
+        "需要",
+        "注意",
+        "这个",
+        "那个",
+        "一份",
+        "资料库",
+    }
+)
 
 
 class RetrievalService:
@@ -80,6 +100,12 @@ class RetrievalService:
         if not question:
             return []
 
+        try:
+            return self._retrieve_impl(question, top_k)
+        finally:
+            self._embedding.release_after_read()
+
+    def _retrieve_impl(self, question: str, top_k: int | None = None) -> list[RetrievedChunk]:
         k = top_k or self._top_k
         total = self._embedding.refresh_collection()
         if total == 0:
@@ -88,10 +114,28 @@ class RetrievalService:
 
         health = self._embedding.get_index_health()
         query_mode = self._detect_query_mode(question)
-        use_full_scan = total <= settings.RAG_FULL_SCAN_MAX or not health["healthy"]
-
-        fetch_n = total if use_full_scan else min(total, self._fetch_k)
         query_vector = self._embedding.embed_query(question)
+
+        if query_mode == "existence":
+            matched = self._match_filenames(
+                question, self._embedding.list_filenames(), query_mode
+            )
+            if matched:
+                chunks = self._filename_targeted_query(question, query_vector, query_mode)
+                if chunks:
+                    chunks = self._apply_hybrid_scores(question, chunks, query_mode)
+                    result = self._finalize_topk(chunks, k, query_mode)
+                    logger.info(
+                        "检索完成 mode=existence filename_only（库 %d，HNSW %d，命中文件 %s）：%s",
+                        total,
+                        health["searchable_count"],
+                        matched[:3],
+                        [{"file": c.filename, "score": c.score} for c in result],
+                    )
+                    return result
+
+        use_full_scan = total <= settings.RAG_FULL_SCAN_MAX or not health["healthy"]
+        fetch_n = total if use_full_scan else min(total, self._fetch_k)
 
         if use_full_scan:
             chunks = self._parse_results(
@@ -143,20 +187,20 @@ class RetrievalService:
         query_mode: QueryMode,
     ) -> list[RetrievedChunk]:
         filenames = self._embedding.list_filenames()
-        matched = self._match_filenames(question, filenames)
+        matched = self._match_filenames(question, filenames, query_mode)
         extra: list[RetrievedChunk] = []
         limit = 8 if query_mode == "existence" else 5
 
         for filename in matched[:limit]:
             try:
                 snapshot = self._embedding.get_chunks_by_filename(filename)
-                ids = snapshot.get("ids") or []
+                ids = _chroma_field(snapshot.get("ids"))
                 if not ids:
                     continue
 
-                embeddings = snapshot.get("embeddings") or []
-                documents = snapshot.get("documents") or []
-                metadatas = snapshot.get("metadatas") or []
+                embeddings = _chroma_field(snapshot.get("embeddings"))
+                documents = _chroma_field(snapshot.get("documents"))
+                metadatas = _chroma_field(snapshot.get("metadatas"))
                 scored: list[tuple[float, int]] = []
                 for idx, emb in enumerate(embeddings):
                     if emb is None:
@@ -168,12 +212,7 @@ class RetrievalService:
                 for sim, idx in scored[:per_file]:
                     meta = metadatas[idx] or {}
                     score = round(max(0.0, min(1.0, sim)), 4)
-        try:
-            return self._retrieve_impl(question, top_k)
-        finally:
-            self._embedding.release_after_read()
-
-    def _retrieve_impl(self, question: str, top_k: int | None = None) -> list[RetrievedChunk]:
+                    extra.append(
                         RetrievedChunk(
                             chunk_id=ids[idx],
                             text=documents[idx] or "",
@@ -189,31 +228,16 @@ class RetrievalService:
 
     @staticmethod
     def _normalize_for_match(text: str) -> str:
-        normalized = text.lower()
-        query_vector = self._embedding.embed_query(question)
+        return text.lower()
 
-        # 存在性问句：优先按文件名精确匹配，避免「学习」误命中「网店学习」等
-        if query_mode == "existence":
-            matched = self._match_filenames(
-                question, self._embedding.list_filenames(), query_mode
-            )
-            if matched:
-                chunks = self._filename_targeted_query(question, query_vector, query_mode)
-                if chunks:
-                    chunks = self._apply_hybrid_scores(question, chunks, query_mode)
-                    result = self._finalize_topk(chunks, k, query_mode)
-                    logger.info(
-                        "检索完成 mode=existence filename_only（库 %d，HNSW %d，命中文件 %s）：%s",
-                        total,
-                        health["searchable_count"],
-                        matched[:3],
-                        [{"file": c.filename, "score": c.score} for c in result],
-                    )
-                    return result
-
-        use_full_scan = total <= settings.RAG_FULL_SCAN_MAX or not bool(health["healthy"])
-
-        fetch_n = total if use_full_scan else min(total, self._fetch_k)
+    def _match_filenames(
+        self,
+        question: str,
+        filenames: list[str],
+        query_mode: QueryMode = "topic",
+    ) -> list[str]:
+        terms = self._extract_terms(question)
+        query_norm = self._normalize_for_match(question)
         scored: list[tuple[float, str]] = []
 
         for filename in filenames:
@@ -231,9 +255,7 @@ class RetrievalService:
 
     @staticmethod
     def _dedupe_chunks(chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
-        chunks.extend(
-            self._filename_targeted_query(question, query_vector, query_mode)
-        )
+        seen: set[str] = set()
         unique: list[RetrievedChunk] = []
         for chunk in chunks:
             if chunk.chunk_id in seen:
@@ -317,7 +339,7 @@ class RetrievalService:
     def _finalize_topk(
         chunks: list[RetrievedChunk],
         top_k: int,
-        matched = self._match_filenames(question, filenames, query_mode)
+        query_mode: QueryMode,
     ) -> list[RetrievedChunk]:
         ranked = sorted(chunks, key=lambda c: c.score, reverse=True)
         if query_mode != "existence":
@@ -331,19 +353,20 @@ class RetrievalService:
         selected: list[RetrievedChunk] = []
         seen: set[str] = set()
 
-                ids = _chroma_field(snapshot.get("ids"))
+        for chunk in filename_hits[:reserve]:
+            if chunk.chunk_id in seen:
+                continue
+            seen.add(chunk.chunk_id)
+            selected.append(chunk)
 
-                if not ids:
-
-                    continue
-
-
-
-                embeddings = _chroma_field(snapshot.get("embeddings"))
-
-                documents = _chroma_field(snapshot.get("documents"))
-
-                metadatas = _chroma_field(snapshot.get("metadatas"))
+        for chunk in ranked:
+            if len(selected) >= top_k:
+                break
+            if chunk.chunk_id in seen:
+                continue
+            seen.add(chunk.chunk_id)
+            selected.append(chunk)
+        return selected
 
     @staticmethod
     def _parse_results(results: dict) -> list[RetrievedChunk]:
@@ -366,4 +389,3 @@ class RetrievalService:
                 )
             )
         return chunks
-
